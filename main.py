@@ -1,8 +1,14 @@
-from html import parser
+import argparse
 import os
+import sys
+
 from dotenv import load_dotenv
 from openai import OpenAI
-import argparse
+
+from call_function import available_functions, call_function
+from config import MAX_ITERATIONS
+from prompts import system_prompt
+
 
 def main():
     load_dotenv()
@@ -21,23 +27,54 @@ def main():
     parser.add_argument("--verbose", action="store_true", help="Enable verbose output")
     args = parser.parse_args()
     messages = [
-        {"role": "user", "content": args.user_prompt}
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": args.user_prompt},
     ]
-
-    response = client.chat.completions.create(
-        model="openrouter/free",
-        messages=messages,
-    )
-
-    if not response.usage:
-        raise RuntimeError("No usage information available in the response")
 
     if args.verbose:
         print("User prompt: ", args.user_prompt)
-        print("Prompt tokens: ", response.usage.prompt_tokens)
-        print("Response tokens: ", response.usage.completion_tokens)
 
-    print(response.choices[0].message.content)
+    for _ in range(MAX_ITERATIONS):
+        response = client.chat.completions.create(
+            model="openrouter/free",
+            messages=messages,
+            tools=available_functions,
+        )
+
+        if not response.usage:
+            raise RuntimeError("No usage information available in the response")
+
+        if args.verbose:
+            print("Prompt tokens: ", response.usage.prompt_tokens)
+            print("Response tokens: ", response.usage.completion_tokens)
+
+        # Save the model's turn before answering any tool calls
+        message = response.choices[0].message
+        messages.append(message)
+
+        # No tool calls means the model has finished
+        if not message.tool_calls:
+            print("Final response:")
+            print(message.content)
+            return
+
+        for tool_call in message.tool_calls:
+            result_message = call_function(tool_call, verbose=args.verbose)
+
+            if not result_message["content"]:
+                raise RuntimeError(
+                    f"Function {tool_call.function.name} returned no content"
+                )
+
+            if args.verbose:
+                print(f"-> {result_message['content']}")
+
+            # Save the result so the model can see it next time around
+            messages.append(result_message)
+
+    print(f"Error: No final response after {MAX_ITERATIONS} iterations")
+    sys.exit(1)
+
 
 if __name__ == "__main__":
     main()
